@@ -249,3 +249,87 @@ async def get_videos():
     """Get all uploaded videos metadata"""
     metadata = load_metadata()
     return metadata
+
+
+@app.get("/videos/{video_id}/stream")
+async def stream_video(video_id: str, range: str = None):
+    """Stream a video file with range request support for seeking"""
+    from fastapi.responses import StreamingResponse
+    import os
+    
+    metadata = load_metadata()
+    video = next((v for v in metadata if v["video_id"] == video_id), None)
+    
+    if not video:
+        raise HTTPException(404, "Video not found")
+    
+    file_path = UPLOAD_DIR / video["filename"]
+    
+    if not file_path.exists():
+        raise HTTPException(404, "Video file not found")
+    
+    # Determine media type based on extension
+    extension = video.get("extension", "").lower()
+    media_types = {
+        ".mp4": "video/mp4",
+        ".mov": "video/quicktime",
+        ".webm": "video/webm"
+    }
+    media_type = media_types.get(extension, "video/mp4")
+    
+    file_size = file_path.stat().st_size
+    
+    # Handle range requests for video seeking
+    if range:
+        # Parse range header (e.g., "bytes=0-1023")
+        range_match = range.replace("bytes=", "").split("-")
+        start = int(range_match[0]) if range_match[0] else 0
+        end = int(range_match[1]) if range_match[1] else file_size - 1
+        
+        # Ensure valid range
+        start = max(0, min(start, file_size - 1))
+        end = max(start, min(end, file_size - 1))
+        content_length = end - start + 1
+        
+        def iter_file():
+            with open(file_path, "rb") as f:
+                f.seek(start)
+                remaining = content_length
+                chunk_size = 8192
+                while remaining > 0:
+                    read_size = min(chunk_size, remaining)
+                    data = f.read(read_size)
+                    if not data:
+                        break
+                    remaining -= len(data)
+                    yield data
+        
+        headers = {
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(content_length),
+        }
+        
+        return StreamingResponse(
+            iter_file(),
+            status_code=206,
+            media_type=media_type,
+            headers=headers
+        )
+    
+    # Full file response
+    def iter_file():
+        with open(file_path, "rb") as f:
+            while chunk := f.read(8192):
+                yield chunk
+    
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(file_size),
+    }
+    
+    return StreamingResponse(
+        iter_file(),
+        media_type=media_type,
+        headers=headers
+    )

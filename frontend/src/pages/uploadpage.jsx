@@ -109,6 +109,9 @@ function UploadPage() {
         <Link to="/library">
           <button style={{ marginLeft: "10px" }}>Go to Library</button>
         </Link>
+        <Link to="/player">
+          <button style={{ marginLeft: "10px" }}>Go to Player</button>
+        </Link>
       </div>
     </div>
   );

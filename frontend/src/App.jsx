@@ -1,6 +1,7 @@
 import { Routes, Route, Link } from "react-router-dom";
 import UploadPage from "./pages/uploadpage.jsx";
 import LibraryPage from "./pages/librarypage.jsx";
+import PlayerPage from "./pages/playerpage.jsx";
 
 function App() {
   return (
@@ -12,8 +13,11 @@ function App() {
         <Link to="/upload" style={{ marginRight: "15px" }}>
           <button>Upload</button>
         </Link>
-        <Link to="/library">
+        <Link to="/library" style={{ marginRight: "15px" }}>
           <button>Library</button>
+        </Link>
+        <Link to="/player">
+          <button>Player</button>
         </Link>
       </nav>
 
@@ -21,6 +25,8 @@ function App() {
         <Route path="/" element={<HomePage />} />
         <Route path="/upload" element={<UploadPage />} />
         <Route path="/library" element={<LibraryPage />} />
+        <Route path="/player" element={<PlayerPage />} />
+        <Route path="/player/:videoId" element={<PlayerPage />} />
       </Routes>
     </div>
   );
@@ -37,6 +43,9 @@ function HomePage() {
         </Link>
         <Link to="/library" style={{ marginLeft: "10px" }}>
           <button>Go to Library</button>
+        </Link>
+        <Link to="/player" style={{ marginLeft: "10px" }}>
+          <button>Go to Player</button>
         </Link>
       </div>
     </div>
