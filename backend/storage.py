@@ -13,9 +13,17 @@ import shutil
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from backend.config import PROJECT_ROOT, get_settings
+
+# ``os.link`` failures that safely fall back to a copy. Everything else
+# (permission errors, I/O errors) must propagate rather than be masked.
+_LINK_FALLBACK_ERRNOS = (
+    errno.EXDEV,       # cross-device link
+    errno.ENOTSUP,     # hard links not supported
+    errno.EOPNOTSUPP,  # operation not supported (Windows)
+)
 
 
 class InvalidStorageKey(ValueError):
@@ -24,6 +32,21 @@ class InvalidStorageKey(ValueError):
 
 class StorageObjectNotFound(FileNotFoundError):
     """Raised when a storage key has no readable object."""
+
+
+def media_storage_key(owner_id: UUID, media_id: UUID, extension: str) -> str:
+    """Build the canonical relative storage key for one media object.
+
+    Keys use UUID hex (no dashes) for both the owner and the media id, so they
+    are path-safe and keep the existing 32-character API shape for ``video_id``.
+    ``extension`` is the lowercased file suffix including the dot (``.mp4``).
+    """
+    suffix = extension.lower()
+    if not suffix.startswith("."):
+        suffix = f".{suffix}"
+    if suffix in {"", "."} or "/" in suffix or "\\" in suffix or "\x00" in suffix:
+        raise InvalidStorageKey("extension must be a safe file suffix")
+    return f"videos/users/{owner_id.hex}/media/{media_id.hex}{suffix}"
 
 
 class LocalStorage:
@@ -113,9 +136,11 @@ class LocalStorage:
         """Put the source bytes at ``tmp`` in the destination directory."""
         try:
             os.link(source, tmp)
-        except OSError:
-            # Cross-device move, filesystem without hard links, or the source
-            # is on another volume: copy the bytes into the destination dir.
+        except OSError as exc:
+            if exc.errno not in _LINK_FALLBACK_ERRNOS:
+                raise
+            # Cross-device link or a filesystem without hard-link support:
+            # copy the bytes into the destination directory instead.
             shutil.copy2(source, tmp)
 
     @staticmethod

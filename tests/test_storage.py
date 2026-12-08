@@ -11,6 +11,7 @@ from backend.storage import (
     InvalidStorageKey,
     LocalStorage,
     StorageObjectNotFound,
+    media_storage_key,
 )
 
 
@@ -142,6 +143,26 @@ def test_save_copies_cross_volume_staged_file(
         assert file.read() == b"cross-volume-bytes"
 
 
+def test_save_propagates_permission_error_without_copy(
+    storage: LocalStorage,
+    storage_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    staged = staged_file(storage_root, b"permission-denied-bytes")
+
+    def fake_link(src: str | Path, dst: str | Path) -> None:
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr("backend.storage.os.link", fake_link)
+
+    key = media_key()
+    with pytest.raises(OSError, match="Operation not permitted"):
+        storage.save(staged, key)
+
+    assert staged.exists()
+    assert not (storage_root / key).exists()
+
+
 @pytest.mark.parametrize(
     "key",
     [
@@ -193,3 +214,53 @@ def test_missing_object_raises_clear_error(storage: LocalStorage) -> None:
 def test_save_requires_a_real_staged_file(storage: LocalStorage) -> None:
     with pytest.raises(FileNotFoundError, match="staged file"):
         storage.save(Path.home() / "does-not-exist.part", media_key())
+
+
+def test_media_storage_key_is_relative_and_hex() -> None:
+    owner = uuid4()
+    media = uuid4()
+    key = media_storage_key(owner, media, ".mp4")
+
+    assert key == f"videos/users/{owner.hex}/media/{media.hex}.mp4"
+    assert not Path(key).is_absolute()
+    assert "\\" not in key
+    assert ".." not in key.split("/")
+
+
+def test_media_storage_key_normalizes_extension() -> None:
+    owner = uuid4()
+    media = uuid4()
+
+    assert media_storage_key(owner, media, "mp4").endswith(".mp4")
+    assert media_storage_key(owner, media, ".MP4").endswith(".mp4")
+
+
+@pytest.mark.parametrize(
+    "extension",
+    ["", ".", "/", "\\", "a/b", "a\\b", ".mp4/", "\x00"],
+)
+def test_media_storage_key_rejects_unsafe_extension(extension: str) -> None:
+    with pytest.raises(InvalidStorageKey):
+        media_storage_key(uuid4(), uuid4(), extension)
+
+
+def test_symlinked_directory_cannot_escape_root(
+    storage: LocalStorage, storage_root: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "marker.txt").write_text("outside")
+
+    link = storage_root / "videos"
+    try:
+        os.symlink(outside, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported in this environment")
+
+    key = "videos/users/00000000-0000-0000-0000-000000000000/media/x.mp4"
+    try:
+        with pytest.raises(InvalidStorageKey):
+            storage.exists(key)
+    finally:
+        if link.is_symlink():
+            link.unlink()
