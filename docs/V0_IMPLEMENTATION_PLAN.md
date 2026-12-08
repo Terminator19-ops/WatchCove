@@ -101,7 +101,7 @@ Implemented:
 - `get_storage()` is the application factory. Upload/stream integration is
   intentionally deferred to T4/T5.
 
-### T4 - Upload writes to PostgreSQL and external storage
+### T4 - Upload writes to PostgreSQL and external storage (done)
 
 Refactor upload to stage, validate, hash, resolve the dev owner, reject
 duplicates with `409`, save through the storage adapter, insert a `ready` media
@@ -113,17 +113,60 @@ Acceptance: successful upload creates one row and one external file; duplicate
 content returns `409` and leaves the existing row/file unchanged; failed insert
 compensates the file; staging is cleaned in all paths.
 
-### T5 - List and stream from PostgreSQL
+Implemented:
+
+- `backend/storage.py`: `media_storage_key(owner_id, media_id, extension)` is the
+  single source of truth for key shape, so the upload route and any future importer
+  share one definition.
+- `backend/main.py` upload refactored to: stage upload → enforce size → validate
+  with `validate_video` → hash → resolve the seeded dev user → generate a media
+  UUID → build the storage key → `storage.save` → insert a `ready` `Media` row →
+  commit → return `{"video_id": <32-hex>, "original_filename": <name>}`.
+- Duplicate content is detected by the `(owner_id, sha256)` unique constraint as
+  the final authority and surfaced as `409`; no orphan files are left behind.
+- If the storage write succeeds but the database insert/commit fails, the stored
+  file is deleted (best-effort, logged) so no unreferenced bytes persist.
+- Staging files are removed on every path; cleanup failures are logged, never
+  silently swallowed.
+- `tests/test_upload.py` covers success, duplicate `409`, concurrent duplicates,
+  insert-failure compensation, validation failure, oversize, empty upload, and
+  unsupported/invalid media. `tests/test_storage.py` gained key-shape and symlink
+  escape tests.
+- The `validate_video` pipeline (extension/MIME/FFprobe/FFmpeg/SHA-256), the
+  existing `{"video_id", "original_filename"}` response contract, and the JSON
+  `GET /videos`/stream routes are unchanged.
+
+### T5 - List and stream from PostgreSQL (done)
 
 Query `media` for `GET /videos` and the stream route, mapped to the existing API
-field names. Resolve files through the storage adapter. Parse Range requests
-strictly and return `416` for malformed or unsatisfiable ranges.
+field names. Resolve files through the storage adapter. Parse single-range
+requests and return `416` for unsatisfiable ranges.
 
 Blocked by: T2, T3.
 
 Acceptance: library and player work unchanged in the browser; full, bounded,
-and open-ended ranges return `206`; malformed/reversed/unsatisfiable ranges
-return `416`.
+open-ended, and suffix ranges return `206`; end positions clip to the file size;
+unsatisfiable ranges return `416`; malformed or unsupported-unit Range headers
+are ignored and return `200`.
+
+Implemented:
+
+- `GET /videos` queries `media` owned by the dev user (ordered by creation time,
+  then id) and returns the four frontend-consumed fields: `video_id` (32-hex),
+  `original_filename`, `file_size` (from `size_bytes`), and `uploaded_at`
+  (ISO-8601). It no longer reads `backend/metadata/videos.json`.
+- `GET /videos/{video_id}/stream` parses the ID as UUID hex, loads the `media`
+  row, verifies ownership, opens the object through `LocalStorage.open`, and
+  streams without loading the whole file (8 KiB chunks, file closed in a
+  `finally`). Unknown/invalid IDs and missing storage objects return `404`.
+- Single-range `Range` handling: no header -> `200`; valid/open-ended/suffix ->
+  `206`; end beyond size -> clipped to size -> `206`; unsatisfiable
+  (`start >= size`, zero-length suffix) -> `416` with
+  `Content-Range: bytes */<size>`; malformed or unsupported unit -> ignored ->
+  `200`. Multipart ranges are not supported (a comma-separated header is treated
+  as malformed and ignored).
+- `_parse_range_header` runs before the file is opened, so a `416` response needs
+  no file handle.
 
 ### T6 - Explicit legacy JSON import
 

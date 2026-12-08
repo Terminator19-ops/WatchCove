@@ -40,6 +40,23 @@ rooms, cloud storage, HLS, and transcoding are deliberately out of scope.
 6. Run a database preflight during FastAPI startup. A failed preflight stops
    startup with a generic message that does not include the database URL or
    credentials.
+7. Integrate upload (T4) so one request produces one external file plus one
+   `ready` `media` row: stage → size-check → validate → hash → resolve the dev
+   owner → generate a media UUID → build the storage key via the shared
+   `backend.storage.media_storage_key()` helper → `LocalStorage.save` → insert →
+   commit. Duplicate content is detected by the `(owner_id, sha256)` unique
+   constraint as the final authority and surfaced as `409`; a failed
+   insert/commit compensates by deleting the stored file (best-effort, logged),
+   and staging is removed on every path.
+8. Migrate `GET /videos` and `GET /videos/{video_id}/stream` (T5) to read `media`
+   rows owned by the dev user and open files through `LocalStorage`. Listing
+   returns only the frontend-consumed fields (`video_id` as 32-hex,
+   `original_filename`, `file_size`, `uploaded_at`). Streaming parses a single
+   `Range` header: satisfiable ranges (full, bounded, open-ended, suffix,
+   clipped) return `200`/`206`; unsatisfiable ranges return `416` with
+   `Content-Range: bytes */<size>`; malformed or unsupported-unit headers are
+   ignored and return `200`. Multipart ranges are not supported. A database row
+   whose storage object is missing returns `404` without exposing the path.
 
 ## Alternatives considered
 
@@ -77,3 +94,5 @@ checks easy to miss.
 - The storage adapter is local-only. A future object-store implementation can
   replace it without changing database values, because rows store relative keys,
   not absolute paths.
+- After T5, legacy JSON records are not listed by `GET /videos` until T6 imports
+  them; the JSON file and `backend/uploads/` are left intact in the meantime.

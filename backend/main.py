@@ -5,12 +5,15 @@ import logging
 import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response, StreamingResponse
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from backend.db import (
@@ -20,7 +23,7 @@ from backend.db import (
 )
 from backend.models import Media, User
 from backend.seed import DEV_USER_ID
-from backend.storage import get_storage, media_storage_key
+from backend.storage import StorageObjectNotFound, get_storage, media_storage_key
 
 logger = logging.getLogger(__name__)
 
@@ -342,11 +345,109 @@ async def upload_video(file: UploadFile = File(...)):
             staging_path.unlink()
 
 
+@dataclass(frozen=True)
+class _ByteRange:
+    """A single satisfiable inclusive byte range."""
+
+    start: int
+    end: int  # inclusive
+
+
+# Sentinel for a syntactically valid but unsatisfiable range (416). Distinct
+# from None, which means "ignore the Range header and serve the full file".
+_RANGE_UNSATISFIABLE = object()
+
+
+def _parse_media_id(video_id: str) -> UUID | None:
+    """Parse a 32-hex media id, returning None when it is malformed."""
+    try:
+        return UUID(hex=video_id)
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _parse_range_header(
+    range_header: str | None, file_size: int
+) -> _ByteRange | None | object:
+    """Parse a single byte range (single-range-only policy).
+
+    Returns ``_ByteRange`` for a satisfiable range, ``None`` when the header
+    should be ignored (missing, malformed, unsupported unit, or a multi-range
+    request), or ``_RANGE_UNSATISFIABLE`` for a valid but unsatisfiable range.
+    """
+    if not range_header:
+        return None
+
+    unit, separator, spec = range_header.strip().partition("=")
+    if not separator or unit.strip().lower() != "bytes":
+        return None
+
+    # Multi-range requests are not supported; serving the full file is safer
+    # than claiming partial support.
+    if "," in spec:
+        return None
+
+    spec = spec.strip()
+    start_text, dash, end_text = spec.partition("-")
+    if not dash:
+        return None  # no "-" separator, e.g. "bytes=123"
+
+    start_text = start_text.strip()
+    end_text = end_text.strip()
+
+    try:
+        if start_text and end_text:
+            start = int(start_text)
+            end = int(end_text)
+        elif start_text:  # "bytes=N-" open-ended
+            start = int(start_text)
+            end = file_size - 1
+        elif end_text:  # "bytes=-N" suffix
+            if not end_text.isdigit():
+                return None  # negative or non-numeric suffix length
+            suffix_length = int(end_text)
+            if suffix_length == 0:
+                return _RANGE_UNSATISFIABLE
+            start = max(0, file_size - suffix_length)
+            end = file_size - 1
+        else:  # "bytes=-" or "bytes="
+            return None
+    except ValueError:
+        return None  # non-integer bounds are malformed
+
+    if start < 0:
+        return None  # negative bounds are malformed
+
+    if start >= file_size:
+        return _RANGE_UNSATISFIABLE
+
+    if end < start:
+        return None  # reversed bounds are malformed
+
+    return _ByteRange(start=start, end=min(end, file_size - 1))
+
+
 @app.get("/videos")
 async def get_videos():
-    """Get all uploaded videos metadata"""
-    metadata = load_metadata()
-    return metadata
+    """List the development user's uploaded videos from PostgreSQL."""
+    try:
+        with get_session_factory()() as session:
+            media_rows = session.scalars(
+                select(Media)
+                .where(Media.owner_id == DEV_USER_ID)
+                .order_by(Media.created_at.asc(), Media.id.asc())
+            ).all()
+            return [
+                {
+                    "video_id": media.id.hex,
+                    "original_filename": media.original_filename,
+                    "file_size": media.size_bytes,
+                    "uploaded_at": media.created_at.isoformat(),
+                }
+                for media in media_rows
+            ]
+    except SQLAlchemyError:
+        raise HTTPException(503, "Database unavailable") from None
 
 
 @app.get("/videos/{video_id}/stream")
@@ -354,76 +455,94 @@ async def stream_video(
     video_id: str,
     range_header: str | None = Header(default=None, alias="Range"),
 ):
-    """Stream a video file with range request support for seeking"""
-
-    from fastapi.responses import StreamingResponse
-
-    metadata = load_metadata()
-    video = next((v for v in metadata if v["video_id"] == video_id), None)
-
-    if not video:
+    """Stream a stored video with single-range support for seeking."""
+    media_id = _parse_media_id(video_id)
+    if media_id is None:
         raise HTTPException(404, "Video not found")
 
-    file_path = UPLOAD_DIR / video["filename"]
+    try:
+        with get_session_factory()() as session:
+            media = session.get(Media, media_id)
+            if media is None or media.owner_id != DEV_USER_ID:
+                raise HTTPException(404, "Video not found")
+            storage_key = media.storage_key
+            content_type = media.content_type
+            file_size = media.size_bytes
+    except SQLAlchemyError:
+        raise HTTPException(503, "Database unavailable") from None
 
-    if not file_path.exists():
-        raise HTTPException(404, "Video file not found")
+    parsed_range = _parse_range_header(range_header, file_size)
 
-    # Determine media type based on extension
-    extension = video.get("extension", "").lower()
-    media_types = {
-        ".mp4": "video/mp4",
-        ".mov": "video/quicktime",
-        ".webm": "video/webm",
-    }
-    media_type = media_types.get(extension, "video/mp4")
+    if parsed_range is _RANGE_UNSATISFIABLE:
+        return Response(
+            status_code=416,
+            headers={
+                "Content-Range": f"bytes */{file_size}",
+                "Accept-Ranges": "bytes",
+            },
+        )
 
-    file_size = file_path.stat().st_size
+    try:
+        file_obj = get_storage().open(storage_key)
+    except StorageObjectNotFound:
+        raise HTTPException(404, "Video file not found") from None
 
-    # Handle range requests for video seeking
-    if range_header:
-        # Parse range header (e.g., "bytes=0-1023")
-        range_match = range_header.replace("bytes=", "").split("-")
-        start = int(range_match[0]) if range_match[0] else 0
-        end = int(range_match[1]) if range_match[1] else file_size - 1
+    if parsed_range is None:
+        return _stream_full_response(file_obj, content_type, file_size)
 
-        # Ensure valid range
-        start = max(0, min(start, file_size - 1))
-        end = max(start, min(end, file_size - 1))
-        content_length = end - start + 1
+    return _stream_partial_response(
+        file_obj, content_type, file_size, parsed_range.start, parsed_range.end
+    )
 
-        def iter_file():
-            with open(file_path, "rb") as f:
-                f.seek(start)
-                remaining = content_length
-                chunk_size = 8192
-                while remaining > 0:
-                    read_size = min(chunk_size, remaining)
-                    data = f.read(read_size)
-                    if not data:
-                        break
-                    remaining -= len(data)
-                    yield data
 
-        headers = {
+def _stream_full_response(
+    file_obj, content_type: str, file_size: int
+) -> StreamingResponse:
+    """Stream the whole object, closing the handle when the generator ends."""
+
+    def iter_file():
+        try:
+            while chunk := file_obj.read(8192):
+                yield chunk
+        finally:
+            file_obj.close()
+
+    return StreamingResponse(
+        iter_file(),
+        media_type=content_type,
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(file_size),
+        },
+    )
+
+
+def _stream_partial_response(
+    file_obj, content_type: str, file_size: int, start: int, end: int
+) -> StreamingResponse:
+    """Stream a single byte range, closing the handle when the generator ends."""
+    content_length = end - start + 1
+
+    def iter_file():
+        try:
+            file_obj.seek(start)
+            remaining = content_length
+            while remaining > 0:
+                data = file_obj.read(min(8192, remaining))
+                if not data:
+                    break
+                remaining -= len(data)
+                yield data
+        finally:
+            file_obj.close()
+
+    return StreamingResponse(
+        iter_file(),
+        status_code=206,
+        media_type=content_type,
+        headers={
             "Content-Range": f"bytes {start}-{end}/{file_size}",
             "Accept-Ranges": "bytes",
             "Content-Length": str(content_length),
-        }
-
-        return StreamingResponse(
-            iter_file(), status_code=206, media_type=media_type, headers=headers
-        )
-
-    # Full file response
-    def iter_file():
-        with open(file_path, "rb") as f:
-            while chunk := f.read(8192):
-                yield chunk
-
-    headers = {
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(file_size),
-    }
-
-    return StreamingResponse(iter_file(), media_type=media_type, headers=headers)
+        },
+    )

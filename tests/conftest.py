@@ -9,15 +9,21 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterator
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import sessionmaker
 
+from backend import main
+from backend import models  # noqa: F401  (registers the tables on Base)
 from backend.config import get_settings
 from backend.db import Base
-from backend import models  # noqa: F401  (registers the tables on Base)
+from backend.seed import seed_dev_user
+from backend.storage import LocalStorage
 
 
 def _require_db() -> bool:
@@ -95,3 +101,35 @@ def schema_engine(db_engine: Engine, test_schema: str) -> Iterator[Engine]:
         yield engine
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def media_env(tmp_path, schema_engine: Engine, monkeypatch: pytest.MonkeyPatch):
+    """Isolated storage root and DB session for listing/streaming tests.
+
+    Mirrors the upload fixture: the storage root must sit outside the source
+    repository, so ``backend.storage.PROJECT_ROOT`` is pointed at a fake sibling
+    directory under ``tmp_path``. The FastAPI session factory and storage adapter
+    are monkeypatched to the isolated test schema and storage root.
+    """
+    fake_repo = tmp_path / "repo"
+    fake_repo.mkdir()
+    monkeypatch.setattr("backend.storage.PROJECT_ROOT", fake_repo)
+
+    storage_root = tmp_path / "media"
+    storage_root.mkdir()
+    storage = LocalStorage(storage_root)
+
+    factory = sessionmaker(bind=schema_engine, expire_on_commit=False)
+    with factory() as session:
+        seed_dev_user(session)
+
+    monkeypatch.setattr(main, "get_storage", lambda: storage)
+    monkeypatch.setattr(main, "get_session_factory", lambda: factory)
+
+    return SimpleNamespace(
+        client=TestClient(main.app),
+        storage=storage,
+        storage_root=storage_root,
+        factory=factory,
+    )
