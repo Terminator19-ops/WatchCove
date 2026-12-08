@@ -1,6 +1,8 @@
 import asyncio
 import json
 import subprocess
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 from pathlib import Path
@@ -8,10 +10,25 @@ from uuid import uuid4
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import ValidationError
+
+from backend.db import DatabaseUnavailable, check_database_connection
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Fail startup with a safe message when PostgreSQL is not ready."""
+    try:
+        check_database_connection()
+    except (DatabaseUnavailable, ValidationError):
+        raise RuntimeError(
+            "WatchCove startup preflight failed. Check DATABASE_URL, "
+            "MEDIA_STORAGE_ROOT, and PostgreSQL availability."
+        ) from None
+    yield
 
-app = FastAPI()
+
+app = FastAPI(lifespan=lifespan)
 
 # Enable CORS for frontend
 app.add_middleware(

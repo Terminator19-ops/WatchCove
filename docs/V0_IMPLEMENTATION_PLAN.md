@@ -1,0 +1,156 @@
+# WatchCove V0 Implementation Plan
+
+Status date: 2026-12-08.
+
+This is the working plan for the PostgreSQL/local-storage milestone. The
+architectural handoff remains `docs/DEEPSEEK_HANDOFF.md`; the repository is the
+source of truth for what is implemented.
+
+## Verified baseline
+
+- FastAPI monolith in `backend/main.py`: stage upload, validate with
+  FFprobe/FFmpeg, move to `backend/uploads`, append `backend/metadata/videos.json`.
+- `GET /videos` returns the JSON records; `GET /videos/{video_id}/stream`
+  serves local files with a permissive Range parser.
+- React pages depend on `video_id`, `original_filename`, `file_size`, and
+  `uploaded_at`.
+- No database, storage abstraction, backend tests, or dependency manifest
+  existed before this plan.
+- `venv/` is the canonical Python environment. Runtime and test dependencies
+  are declared in `requirements.txt` and `requirements-dev.txt`.
+
+## Handoff discrepancies found during verification
+
+1. The handoff says four records have corresponding files. The JSON has four
+   records, but `backend/uploads/` has eight files. Four files are orphaned:
+   `06bbbbab...`, `5b94040a...`, `c85a5188...`, `cee8e649...`.
+2. Two imported records (`faa1c4a1...` and `a5f7ec5b...`) reference files with
+   the same SHA-256 (`b8cb764f...`). A per-owner `(owner_id, sha256)` unique
+   constraint will reject the second record during legacy import.
+3. There is no dependency manifest, but two Python environments exist. The
+   repository `venv` was chosen and now contains the runtime/test dependencies.
+4. At initial T1 verification, PostgreSQL 18 was installed and running, but
+   there was no `.env`, database, or application role. Provisioning is now
+   complete: the `watchcove` database and role exist, `.env.example` is tracked,
+   and the baseline migration has been applied.
+5. Existing `video_id` values are 32-character UUID hex strings. Serializing
+   native UUIDs with `str()` adds dashes and would change the API/URL shape.
+   Proposal: keep database columns native UUID, serialize API `video_id` as
+   `uuid.hex`.
+6. Legacy `uploaded_at` values are naive local timestamps. Proposal: interpret
+   them in the machine timezone (Asia/Calcutta) and store timezone-aware UTC.
+7. Minor drift: CORS now accepts any localhost port via regex (handoff mentions
+   5173/5174), and the Range header binding was changed in the working tree.
+
+## Tickets
+
+### T1 - Configuration and dependency foundation (done)
+
+Deliver required `DATABASE_URL` and `MEDIA_STORAGE_ROOT` settings, dependency
+manifests, `.env.example`, and pytest configuration.
+
+Acceptance: settings validate required values, normalize PostgreSQL URLs,
+require an absolute storage root outside the repository, and tests pass without
+touching the running application. `.env.example` was restored after verification
+found it missing.
+
+### T2 - Database schema, migrations, and development seed (done)
+
+Add SQLAlchemy models for `users` and `media`, an Alembic baseline migration,
+and an idempotent seed for the single `dev` user. Add a startup/preflight
+database connectivity check.
+
+Acceptance: migration applies to an empty database; re-running the seed does
+not duplicate the dev user; `(owner_id, sha256)` is unique; startup fails with a
+clear error when the database is unreachable.
+
+Implemented:
+
+- `backend/db.py`: lazy engine/session factory, `Base`, and a safe
+  `check_database_connection()` that never renders the URL.
+- `backend/models.py`: native UUID `users` and `media`, timezone-aware
+  timestamps, `(owner_id, sha256)` and `storage_key` uniqueness, a non-negative
+  size check, and an indexed `owner_id` foreign key with `ON DELETE CASCADE`.
+- `alembic.ini` and `migrations/versions/0001_initial.py`: baseline
+  `0001_initial`; applied to the development database.
+- `backend/seed.py`: deterministic, idempotent `dev` seed; refuses conflicting
+  `dev` identities. Run with `python -m backend.seed`.
+- `backend/preflight.py`: explicit `python -m backend.preflight` check.
+- `backend/main.py`: FastAPI lifespan preflight with a generic, secret-free
+  startup error.
+- Tests use a unique `test_<uuid4hex>` PostgreSQL schema per test and drop it
+  with `CASCADE`; the development schema is never touched.
+
+### T3 - Local storage adapter (done)
+
+Add the smallest storage boundary: save/move a staged file by relative key,
+open for streaming, delete, and exists. Reject absolute keys and traversal.
+Create parent directories. Never store or return the physical root.
+
+Acceptance: unit tests cover valid keys, absolute-key rejection, `..`
+traversal rejection, nested key creation, move, delete, and missing keys.
+
+Implemented:
+
+- `backend/storage.py`: `LocalStorage` with `save`, `open`, `delete`, and
+  `exists`; parent creation; overwrite refusal; idempotent delete; explicit
+  `InvalidStorageKey` and `StorageObjectNotFound` errors.
+- Rejects absolute paths, Windows drive/stream syntax, backslashes, empty or dot
+  segments, `..`, and paths that resolve outside the configured root.
+- Keys are relative and POSIX-style; the adapter never returns the physical root.
+- `get_storage()` is the application factory. Upload/stream integration is
+  intentionally deferred to T4/T5.
+
+### T4 - Upload writes to PostgreSQL and external storage
+
+Refactor upload to stage, validate, hash, resolve the dev owner, reject
+duplicates with `409`, save through the storage adapter, insert a `ready` media
+row, and delete the moved file if the insert fails.
+
+Blocked by: T2, T3.
+
+Acceptance: successful upload creates one row and one external file; duplicate
+content returns `409` and leaves the existing row/file unchanged; failed insert
+compensates the file; staging is cleaned in all paths.
+
+### T5 - List and stream from PostgreSQL
+
+Query `media` for `GET /videos` and the stream route, mapped to the existing API
+field names. Resolve files through the storage adapter. Parse Range requests
+strictly and return `416` for malformed or unsatisfiable ranges.
+
+Blocked by: T2, T3.
+
+Acceptance: library and player work unchanged in the browser; full, bounded,
+and open-ended ranges return `206`; malformed/reversed/unsatisfiable ranges
+return `416`.
+
+### T6 - Explicit legacy JSON import
+
+Add `python -m backend.migrate_legacy` to import the existing JSON records,
+preserve IDs, copy (not move) files into external storage, hash them, attach them
+to the dev user, and report missing files and duplicates without aborting the
+whole import.
+
+Blocked by: T4, T5.
+
+Acceptance: imported IDs match legacy IDs; files are copied; missing files and
+duplicate hashes are reported; normal startup does not depend on the importer.
+
+### T7 - Documentation, ADRs, and milestone review
+
+Record the storage/schema decisions, document local setup, update the handoff
+status, and run the code review skill over the milestone.
+
+Blocked by: T1-T6.
+
+## Adopted conventions
+
+- Synchronous SQLAlchemy sessions for V0 (per handoff decision 18).
+- Native PostgreSQL `UUID` columns; API serializes `uuid.hex`.
+- Storage keys: `videos/users/{owner_id}/media/{media_id}{extension}`.
+- Only `ready` media rows are persisted; failed uploads leave no row.
+- Required configuration has no repository-local fallback.
+- One deterministic `dev` user: `uuid5(NAMESPACE_URL, "https://watchcove.local/users/dev")`.
+- Integration tests run in disposable PostgreSQL schemas, never the development schema.
+- FastAPI startup performs a database connectivity preflight.

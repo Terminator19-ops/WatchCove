@@ -1,0 +1,161 @@
+"""Small local-filesystem storage boundary for video objects.
+
+Storage keys are relative, POSIX-style strings. The configured root and all
+physical path handling stay inside this module; database rows and API responses
+only ever see keys.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import shutil
+from functools import lru_cache
+from pathlib import Path, PurePosixPath
+from typing import BinaryIO
+from uuid import uuid4
+
+from backend.config import PROJECT_ROOT, get_settings
+
+
+class InvalidStorageKey(ValueError):
+    """Raised when a key is absolute, traversing, or otherwise unsafe."""
+
+
+class StorageObjectNotFound(FileNotFoundError):
+    """Raised when a storage key has no readable object."""
+
+
+class LocalStorage:
+    """Store objects under one configured local root."""
+
+    def __init__(self, root: Path | str | None = None) -> None:
+        candidate = Path(root or get_settings().media_storage_root).expanduser()
+        if not candidate.is_absolute():
+            raise ValueError("storage root must be an absolute path")
+
+        resolved = candidate.resolve()
+        if resolved == PROJECT_ROOT or PROJECT_ROOT in resolved.parents:
+            raise ValueError("storage root must point outside the source repository")
+        self._root = resolved
+
+    def _resolve(self, key: str) -> Path:
+        """Map a safe relative key to a path under the configured root.
+
+        Resolution is deterministic under concurrent writers: only the deepest
+        already-existing ancestor is resolved on the filesystem (to catch an
+        existing symlink that escapes the root), and the not-yet-created suffix
+        is appended lexically. Resolving a half-created tree with ``resolve``
+        races with concurrent ``mkdir`` and can transiently report the path as
+        outside the root.
+        """
+        self._validate_key(key)
+
+        candidate = self._root / key
+        ancestor = candidate
+        while ancestor != self._root and not ancestor.exists():
+            ancestor = ancestor.parent
+
+        resolved = ancestor.resolve(strict=False) / candidate.relative_to(ancestor)
+        if resolved == self._root or self._root not in resolved.parents:
+            raise InvalidStorageKey("storage key escapes the configured root")
+        return resolved
+
+    @staticmethod
+    def _validate_key(key: str) -> None:
+        if not isinstance(key, str) or not key:
+            raise InvalidStorageKey("storage key must be a non-empty string")
+        if "\x00" in key:
+            raise InvalidStorageKey("storage key contains a null byte")
+        if "\\" in key:
+            raise InvalidStorageKey("storage key must use forward slashes")
+        if ":" in key:
+            raise InvalidStorageKey("storage key must not contain a drive or stream")
+
+        pure = PurePosixPath(key)
+        if pure.is_absolute():
+            raise InvalidStorageKey("storage key must be relative")
+
+        parts = key.split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            raise InvalidStorageKey("storage key contains an unsafe path segment")
+
+    def save(self, staged_path: Path, key: str) -> None:
+        """Move a staged file to ``key`` without overwriting an existing object.
+
+        The staged file is first linked (or copied, when a hard link is not
+        possible) to a unique temporary name in the destination directory, then
+        published with an atomic no-overwrite link. The final path never holds a
+        partial write, and the source is removed only after the object is
+        durably in place.
+        """
+        source = Path(staged_path)
+        if not source.is_file():
+            raise FileNotFoundError(f"staged file does not exist: {source}")
+
+        destination = self._resolve(key)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+
+        tmp = destination.parent / f".{destination.name}.{uuid4().hex}.part"
+        try:
+            self._stage(source, tmp)
+            try:
+                self._publish(tmp, destination)
+            except FileExistsError:
+                raise FileExistsError(f"storage object already exists: {key}") from None
+            source.unlink()
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+
+    @staticmethod
+    def _stage(source: Path, tmp: Path) -> None:
+        """Put the source bytes at ``tmp`` in the destination directory."""
+        try:
+            os.link(source, tmp)
+        except OSError:
+            # Cross-device move, filesystem without hard links, or the source
+            # is on another volume: copy the bytes into the destination dir.
+            shutil.copy2(source, tmp)
+
+    @staticmethod
+    def _publish(tmp: Path, destination: Path) -> None:
+        """Atomically publish ``tmp`` at ``destination`` without overwriting."""
+        try:
+            os.link(tmp, destination)
+        except FileExistsError:
+            raise
+        except OSError:
+            if os.name != "nt":
+                raise
+            # Windows os.rename (MoveFileEx without replace) also fails with
+            # FileExistsError when the destination exists.
+            os.rename(tmp, destination)
+
+    def open(self, key: str) -> BinaryIO:
+        """Open an object for binary reading."""
+        path = self._resolve(key)
+        try:
+            return path.open("rb")
+        except FileNotFoundError as exc:
+            raise StorageObjectNotFound(
+                f"storage object not found: {key}"
+            ) from exc
+
+    def delete(self, key: str) -> bool:
+        """Delete an object if present; return whether a file was removed."""
+        path = self._resolve(key)
+        if not path.is_file():
+            return False
+        path.unlink()
+        return True
+
+    def exists(self, key: str) -> bool:
+        """Return whether ``key`` names a readable regular file."""
+        return self._resolve(key).is_file()
+
+
+@lru_cache
+def get_storage() -> LocalStorage:
+    """Return the application storage adapter."""
+    return LocalStorage(get_settings().media_storage_root)
