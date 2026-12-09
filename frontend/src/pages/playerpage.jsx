@@ -107,11 +107,17 @@ function PlayerPage() {
         }}>
           {videoUrl ? (
             <>
+              {error && (
+                <p role="alert" style={{ color: "#ff6b6b", padding: "10px" }}>
+                  {error}
+                </p>
+              )}
               <video
                 ref={videoRef}
                 src={videoUrl}
                 controls
                 style={{ width: "100%", height: "100%" }}
+                onLoadStart={() => setError(null)}
                 onEnded={handleVideoEnded}
                 onError={(e) => {
                   setError("Failed to load video. The video format may not be supported by your browser.");

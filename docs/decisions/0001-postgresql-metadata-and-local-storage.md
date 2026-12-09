@@ -57,6 +57,12 @@ rooms, cloud storage, HLS, and transcoding are deliberately out of scope.
    `Content-Range: bytes */<size>`; malformed or unsupported-unit headers are
    ignored and return `200`. Multipart ranges are not supported. A database row
    whose storage object is missing returns `404` without exposing the path.
+9. Make legacy migration explicit (T6) through `python -m backend.migrate_legacy`.
+   It preserves legacy video IDs and display names (`original_filename`), copies
+   (never moves) files into the storage root, hashes the bytes, attaches rows to
+   the dev user, is idempotent by ID, skips content already stored for the dev
+   user, commits per record, and reports missing files/duplicates without
+   aborting the run. Startup never depends on the importer.
 
 ## Alternatives considered
 
@@ -94,5 +100,6 @@ checks easy to miss.
 - The storage adapter is local-only. A future object-store implementation can
   replace it without changing database values, because rows store relative keys,
   not absolute paths.
-- After T5, legacy JSON records are not listed by `GET /videos` until T6 imports
-  them; the JSON file and `backend/uploads/` are left intact in the meantime.
+- Legacy JSON records are not listed by `GET /videos` until
+  `python -m backend.migrate_legacy` is run. The importer leaves the JSON file
+  and `backend/uploads/` intact, so it is safe to re-run.

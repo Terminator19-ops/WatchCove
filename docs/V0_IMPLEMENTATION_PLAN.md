@@ -170,22 +170,51 @@ Implemented:
 
 ### T6 - Explicit legacy JSON import
 
-Add `python -m backend.migrate_legacy` to import the existing JSON records,
-preserve IDs, copy (not move) files into external storage, hash them, attach them
-to the dev user, and report missing files and duplicates without aborting the
-whole import.
+Implemented in `backend/migrate_legacy.py` as `python -m backend.migrate_legacy`
+(optional `--metadata` / `--uploads`). The importer:
 
-Blocked by: T4, T5.
+- reads `backend/metadata/videos.json` and preserves each legacy `video_id`;
+- copies (never moves) the referenced `backend/uploads/<filename>` through
+  `LocalStorage.save`, hashing the bytes with SHA-256;
+- attaches rows to the seeded `dev` user and derives the content type from the
+  validated extension;
+- is idempotent by video ID and skips content already present for the dev user
+  (`(owner_id, sha256)`), reporting duplicates instead of failing;
+- commits each record independently and reports missing files, storage-key
+  conflicts, and per-record errors while continuing the run;
+- leaves the legacy JSON and uploads untouched and is never a startup dependency.
 
-Acceptance: imported IDs match legacy IDs; files are copied; missing files and
-duplicate hashes are reported; normal startup does not depend on the importer.
+Tests: 10 focused tests in `tests/test_migrate_legacy.py` cover preserved IDs and
+display names, copy-not-move, duplicate detection, missing files, unsafe
+filenames, invalid records, idempotency, storage-key conflicts, and
+commit-failure compensation. A one-off isolated-schema run against the real
+four-record JSON imported 3 files, preserved their legacy display names, and
+reported 1 duplicate (`a5f7...` shares `faa1...`'s bytes), with IDs, sizes, and
+hashes verified.
+
+Blocked by: T4, T5 (satisfied).
+
+Acceptance met: imported IDs match legacy IDs; files are copied; missing files
+and duplicate hashes are reported; normal startup does not depend on the
+importer.
 
 ### T7 - Documentation, ADRs, and milestone review
 
-Record the storage/schema decisions, document local setup, update the handoff
-status, and run the code review skill over the milestone.
+Completed: this plan and ADR-001 record the T2-T6 decisions, the handoff status
+was updated, local setup and verification (`docs/LOCAL_SETUP.md`) plus the
+migration command are documented, and the two-axis review was run over the
+T6/T7 changes.
 
-Blocked by: T1-T6.
+Blocked by: T1-T6 (satisfied).
+
+## Milestone status
+
+T1-T7 are implemented and verified. One Windows-specific caveat remains: a venv
+created inside the Codex-sandboxed repository can inherit a Low mandatory
+integrity label, so `python.exe` cannot write to `C:\WatchCoveMedia`. Fix it with
+`icacls "venv\Scripts\python.exe" /setintegritylevel Medium` (see
+`docs/LOCAL_SETUP.md`). The real four-record import has been run successfully:
+3 rows imported, 1 duplicate skipped, files and display names verified.
 
 ## Adopted conventions
 
