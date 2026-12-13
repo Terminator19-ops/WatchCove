@@ -1,13 +1,14 @@
 """Explicit database preflight check.
 
 Run with ``python -m backend.preflight``. The same check is wired into the
-FastAPI lifespan; the upload/list/stream routes still read JSON until T4/T5.
+FastAPI lifespan.
 """
 
 import sys
 
-from backend.db import DatabaseUnavailable, check_database_connection
 from pydantic import ValidationError
+
+from backend.db import DatabaseUnavailable, check_database_connection
 
 
 def main() -> int:

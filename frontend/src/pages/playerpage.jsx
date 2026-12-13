@@ -1,36 +1,16 @@
-import { useState, useEffect, useRef } from "react";
-import { useParams, useNavigate, Link } from "react-router-dom";
+import { useState, useRef } from "react";
+import { useParams, Link } from "react-router-dom";
 
 function PlayerPage() {
   const { videoId } = useParams();
-  const navigate = useNavigate();
-  const [videoUrl, setVideoUrl] = useState(null);
+  const videoUrl = videoId ? `http://127.0.0.1:8000/videos/${videoId}/stream` : null;
   const [error, setError] = useState(null);
   const videoRef = useRef(null);
-
-  useEffect(() => {
-    if (videoId) {
-      // Direct video URL - the backend serves the file directly
-      setVideoUrl(`http://127.0.0.1:8000/videos/${videoId}/stream`);
-    } else {
-      setVideoUrl(null);
-    }
-  }, [videoId]);
 
   function handleVideoEnded() {
     if (videoRef.current) {
       videoRef.current.currentTime = 0;
       videoRef.current.pause();
-    }
-  }
-
-  function handlePlayPause() {
-    if (videoRef.current) {
-      if (videoRef.current.paused) {
-        videoRef.current.play();
-      } else {
-        videoRef.current.pause();
-      }
     }
   }
 
@@ -119,7 +99,7 @@ function PlayerPage() {
                 style={{ width: "100%", height: "100%" }}
                 onLoadStart={() => setError(null)}
                 onEnded={handleVideoEnded}
-                onError={(e) => {
+                onError={() => {
                   setError("Failed to load video. The video format may not be supported by your browser.");
                 }}
               >
@@ -136,59 +116,39 @@ function PlayerPage() {
               justifyContent: "center",
               backgroundColor: "#000"
             }}>
-              {error ? (
-                <div style={{ textAlign: "center", color: "#ff6b6b" }}>
-                  <p style={{ fontSize: "18px", marginBottom: "10px" }}>Error loading video</p>
-                  <p style={{ fontSize: "14px", color: "#888", marginBottom: "20px" }}>{error}</p>
-                  <Link to="/library">
-                    <button style={{
-                      padding: "10px 20px",
-                      backgroundColor: "#e50914",
-                      color: "white",
-                      border: "none",
-                      borderRadius: "4px",
-                      cursor: "pointer",
-                      fontSize: "16px"
-                    }}>
-                      Go to Library
-                    </button>
-                  </Link>
+              <div style={{ textAlign: "center", color: "#888" }}>
+                <div style={{
+                  width: "80px",
+                  height: "80px",
+                  borderRadius: "50%",
+                  border: "3px solid #333",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  margin: "0 auto 20px",
+                  cursor: "pointer",
+                  transition: "border-color 0.3s, background-color 0.3s"
+                }}>
+                  <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#888" strokeWidth="2" style={{ marginLeft: "4px" }}>
+                    <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                  </svg>
                 </div>
-              ) : (
-                <div style={{ textAlign: "center", color: "#888" }}>
-                  <div style={{
-                    width: "80px",
-                    height: "80px",
-                    borderRadius: "50%",
-                    border: "3px solid #333",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    margin: "0 auto 20px",
+                <p style={{ fontSize: "18px", marginBottom: "10px" }}>No video selected</p>
+                <p style={{ fontSize: "14px", color: "#666" }}>Select a video from the Library to start watching</p>
+                <Link to="/library" style={{ marginTop: "20px", display: "inline-block" }}>
+                  <button style={{
+                    padding: "10px 20px",
+                    backgroundColor: "#333",
+                    color: "white",
+                    border: "1px solid #444",
+                    borderRadius: "4px",
                     cursor: "pointer",
-                    transition: "border-color 0.3s, background-color 0.3s"
+                    fontSize: "16px"
                   }}>
-                    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#888" strokeWidth="2" style={{ marginLeft: "4px" }}>
-                      <polygon points="5 3 19 12 5 21 5 3"></polygon>
-                    </svg>
-                  </div>
-                  <p style={{ fontSize: "18px", marginBottom: "10px" }}>No video selected</p>
-                  <p style={{ fontSize: "14px", color: "#666" }}>Select a video from the Library to start watching</p>
-                  <Link to="/library" style={{ marginTop: "20px", display: "inline-block" }}>
-                    <button style={{
-                      padding: "10px 20px",
-                      backgroundColor: "#333",
-                      color: "white",
-                      border: "1px solid #444",
-                      borderRadius: "4px",
-                      cursor: "pointer",
-                      fontSize: "16px"
-                    }}>
-                      Browse Library
-                    </button>
-                  </Link>
-                </div>
-              )}
+                    Browse Library
+                  </button>
+                </Link>
+              </div>
             </div>
           )}
         </div>

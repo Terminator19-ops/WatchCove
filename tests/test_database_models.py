@@ -94,7 +94,7 @@ def test_media_owner_relationship_and_native_uuid(schema_engine: Engine) -> None
     user_id = uuid4()
 
     with Session(schema_engine, expire_on_commit=False) as session:
-        user = User(id=user_id, username="owner")
+        user = User(id=user_id, username="owner", email="owner@example.invalid")
         session.add(user)
         session.commit()
 
@@ -113,7 +113,7 @@ def test_duplicate_owner_sha256_is_rejected(schema_engine: Engine) -> None:
     user_id = uuid4()
 
     with Session(schema_engine, expire_on_commit=False) as session:
-        session.add(User(id=user_id, username="owner"))
+        session.add(User(id=user_id, username="owner", email="owner@example.invalid"))
         session.commit()
         session.add(make_media(user_id))
         session.commit()

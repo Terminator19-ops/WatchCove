@@ -21,7 +21,9 @@ from sqlalchemy.orm import sessionmaker
 from backend import main
 from backend import models  # noqa: F401  (registers the tables on Base)
 from backend.config import get_settings
-from backend.db import Base
+from alembic import command
+from alembic.config import Config
+from backend.config import PROJECT_ROOT
 from backend.seed import seed_dev_user
 from backend.storage import LocalStorage
 
@@ -96,7 +98,11 @@ def schema_engine(db_engine: Engine, test_schema: str) -> Iterator[Engine]:
         pool_pre_ping=True,
         connect_args={"options": f"-csearch_path={test_schema}"},
     )
-    Base.metadata.create_all(engine)
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    with engine.connect() as connection:
+        config.attributes["connection"] = connection
+        config.attributes["version_table_schema"] = test_schema
+        command.upgrade(config, "head")
     try:
         yield engine
     finally:

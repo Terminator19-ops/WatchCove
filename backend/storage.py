@@ -148,8 +148,6 @@ class LocalStorage:
         """Atomically publish ``tmp`` at ``destination`` without overwriting."""
         try:
             os.link(tmp, destination)
-        except FileExistsError:
-            raise
         except OSError:
             if os.name != "nt":
                 raise

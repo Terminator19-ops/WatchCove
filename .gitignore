@@ -245,3 +245,11 @@ dist-ssr/
 # Uploaded & staged media
 backend/staging/
 backend/uploads/
+
+.agents/
+.pytest-v1-1/
+.pytest-v1-1-db/
+backend/pip-build-tracker-wzdbdy_5
+backend/pip-ephem-wheel-cache-giaejlnh
+backend/pip-install-sxwzm82x
+backend/pip-unpack-725cvj4m

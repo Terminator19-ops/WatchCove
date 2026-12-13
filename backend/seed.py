@@ -39,7 +39,7 @@ def seed_dev_user(session: Session) -> User:
             "create a second development user."
         )
 
-    user = User(id=DEV_USER_ID, username=DEV_USERNAME)
+    user = User(id=DEV_USER_ID, username=DEV_USERNAME, email="dev@watchcove.invalid")
     session.add(user)
     try:
         session.commit()

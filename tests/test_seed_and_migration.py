@@ -1,4 +1,3 @@
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -9,8 +8,8 @@ from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from backend import seed as seed_cmd
 from backend import preflight
+from backend import seed as seed_cmd
 from backend.config import PROJECT_ROOT, Settings
 from backend.db import DatabaseUnavailable
 from backend.models import User
@@ -31,7 +30,7 @@ def test_seed_dev_user_is_idempotent(schema_engine: Engine) -> None:
 
 def test_seed_refuses_conflicting_dev_username(schema_engine: Engine) -> None:
     with Session(schema_engine) as session:
-        session.add(User(id=uuid4(), username=DEV_USERNAME))
+        session.add(User(id=uuid4(), username=DEV_USERNAME, email="owner@example.invalid"))
         session.commit()
 
         with pytest.raises(RuntimeError, match="different ID"):
@@ -87,7 +86,7 @@ def test_alembic_upgrade_creates_expected_schema(
             media_indexes = inspector.get_indexes("media", schema=test_schema)
 
         assert {"users", "media", "alembic_version"} <= tables
-        assert user_columns == {"id", "username", "created_at"}
+        assert {"id", "username", "created_at", "email", "password_hash", "plan_name"} <= user_columns
         assert media_columns == {
             "id",
             "owner_id",
@@ -178,7 +177,7 @@ def test_preflight_hides_invalid_configuration_details(
     try:
         Settings(
             database_url="sqlite:///secret.db",
-            media_storage_root=Path("C:/WatchCoveMedia"),
+            media_storage_root=PROJECT_ROOT / "media",
         )
     except ValidationError as exc:
         configuration_error = exc

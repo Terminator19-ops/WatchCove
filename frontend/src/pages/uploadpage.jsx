@@ -13,7 +13,6 @@ function UploadPage() {
     if (selectedFile) {
       setFile(selectedFile);
       setUploadStatus(null);
-      console.log(selectedFile);
     }
   }
 

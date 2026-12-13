@@ -2,8 +2,10 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +30,42 @@ class Settings(BaseSettings):
 
     database_url: str
     media_storage_root: Path
+    environment: Literal["development", "test", "production"] = "development"
+    auth_cookie_name: str = Field(default="watchcove_session", pattern=r"^[A-Za-z0-9_-]+$")
+    auth_cookie_path: str = Field(default="/", pattern=r"^/[^\x00-\x20;]*$")
+    auth_cookie_domain: str | None = Field(default=None, pattern=r"^\.?[A-Za-z0-9.-]+$")
+    auth_cookie_secure: bool = False
+    auth_throttle_key: SecretStr | None = Field(default=None, repr=False)
+    auth_public_url: str = "http://localhost:5173"
+    email_provider: Literal["development", "smtp"] | None = None
+    email_from: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_security: Literal["starttls", "ssl"] = "starttls"
+    smtp_username: str | None = Field(default=None, repr=False)
+    smtp_password: SecretStr | None = Field(default=None, repr=False)
+
+    @field_validator("auth_public_url")
+    @classmethod
+    def validate_auth_public_url(cls, value: str) -> str:
+        url = urlsplit(value)
+        if (url.scheme not in {"http", "https"} or not url.hostname or url.username
+                or url.password or url.query or url.fragment):
+            raise ValueError("AUTH_PUBLIC_URL must be an HTTP(S) base URL without credentials, query or fragment")
+        return value.rstrip("/")
+
+    @property
+    def secure_auth_cookie(self) -> bool:
+        return self.environment == "production" or self.auth_cookie_secure
+
+    @model_validator(mode="after")
+    def validate_cookie_prefix(self) -> "Settings":
+        if self.auth_cookie_name.startswith("__Secure-") and not self.secure_auth_cookie:
+            raise ValueError("__Secure- cookies require secure transport")
+        if self.auth_cookie_name.startswith("__Host-"):
+            if not self.secure_auth_cookie or self.auth_cookie_path != "/" or self.auth_cookie_domain:
+                raise ValueError("__Host- cookies require secure transport, root path and no domain")
+        return self
 
     @field_validator("database_url")
     @classmethod

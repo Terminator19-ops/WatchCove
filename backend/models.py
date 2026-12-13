@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import (
     BigInteger,
@@ -15,22 +15,57 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from backend.db import Base
+from backend.identity import normalize_email, normalize_username
+
+
+class Plan(Base):
+    __tablename__ = "plans"
+    __table_args__ = (
+        CheckConstraint("max_sessions > 0 AND idle_seconds > 0 AND absolute_seconds >= idle_seconds AND quota_bytes >= 0", name="ck_plan_limits"),
+    )
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    max_sessions: Mapped[int]
+    idle_seconds: Mapped[int]
+    absolute_seconds: Mapped[int]
+    quota_bytes: Mapped[int] = mapped_column(BigInteger)
 
 
 class User(Base):
     """A media owner. V0 seeds exactly one development user."""
 
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("username", name="uq_users_username"),)
+    __table_args__ = (
+        UniqueConstraint("username", name="uq_users_username"),
+        UniqueConstraint("email", name="uq_users_email"),
+        CheckConstraint("email = lower(btrim(email)) AND username = lower(btrim(username)) AND email <> '' AND username <> ''", name="ck_users_identity"),
+        CheckConstraint("status IN ('active','inactive','pending_deletion')", name="ck_users_status"),
+        CheckConstraint("password_hash LIKE '$argon2id$%'", name="ck_users_password_hash"),
+    )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
     username: Mapped[str] = mapped_column(String(50), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+    email: Mapped[str] = mapped_column(String(320))
+    password_hash: Mapped[str | None] = mapped_column(String(512))
+    status: Mapped[str] = mapped_column(String(20), server_default="active")
+    plan_name: Mapped[str] = mapped_column(ForeignKey("plans.name", name="fk_users_plan"), server_default="free")
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_session_ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deletion_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deletion_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @validates("email", "username")
+    def normalize_identity(self, key: str, value: str) -> str:
+        if key == "email":
+            return normalize_email(value)
+        return normalize_username(value)
 
     media: Mapped[list[Media]] = relationship(
         back_populates="owner",
@@ -71,3 +106,63 @@ class Media(Base):
     )
 
     owner: Mapped[User] = relationship(back_populates="media")
+
+
+class AccountSession(Base):
+    __tablename__ = "account_sessions"
+    __table_args__ = (
+        CheckConstraint("octet_length(secret_hash) = 32 AND octet_length(csrf_hash) = 32", name="ck_account_sessions_1"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    secret_hash: Mapped[bytes] = mapped_column()
+    csrf_hash: Mapped[bytes] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    idle_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    absolute_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revocation_reason: Mapped[str | None] = mapped_column(String(128))
+    device_label: Mapped[str | None] = mapped_column(String(128))
+
+
+class AccountToken(Base):
+    __tablename__ = "account_tokens"
+    __table_args__ = (
+        CheckConstraint("purpose IN ('email_verification','password_reset')", name="ck_account_tokens_1"),
+        CheckConstraint("expires_at = created_at + CASE purpose WHEN 'email_verification' THEN interval '24 hours' ELSE interval '15 minutes' END", name="ck_token_lifetime"),
+        CheckConstraint("octet_length(token_hash) = 32", name="ck_account_tokens_2"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    purpose: Mapped[str] = mapped_column(String(128))
+    token_hash: Mapped[bytes] = mapped_column(unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SecurityEvent(Base):
+    __tablename__ = "security_events"
+    __table_args__ = (
+        CheckConstraint("kind IN ('registration','login_success','login_failure','logout','password_change','password_reset','email_change','session_revocation','deletion_request','recovery')", name="ck_security_events_1"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    kind: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuthThrottle(Base):
+    __tablename__ = "auth_throttles"
+    __table_args__ = (
+        CheckConstraint("octet_length(pair_hash) = 32 AND failed_attempts >= 0", name="ck_auth_throttles_1"),
+    )
+
+    pair_hash: Mapped[bytes] = mapped_column(primary_key=True)
+    failed_attempts: Mapped[int] = mapped_column(server_default="0")
+    last_failure_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

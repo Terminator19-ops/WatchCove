@@ -16,6 +16,8 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from backend.auth_http import router as auth_router
+from backend.auth_routes import router as auth_flows_router
 from backend.db import (
     DatabaseUnavailable,
     check_database_connection,
@@ -42,8 +44,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(lifespan=lifespan)
+app.include_router(auth_router)
+app.include_router(auth_flows_router)
 
-# Enable CORS for frontend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://localhost:5174"],
@@ -53,35 +56,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Base directory
 BASE_DIR = Path(__file__).resolve().parent
-
-# Storage directories
 STAGING_DIR = BASE_DIR / "staging"
-UPLOAD_DIR = BASE_DIR / "uploads"
-METADATA_DIR = BASE_DIR / "metadata"
+STAGING_DIR.mkdir(parents=True, exist_ok=True)
 
-# Create directories if they don't exist
-for directory in [STAGING_DIR, UPLOAD_DIR, METADATA_DIR]:
-    directory.mkdir(parents=True, exist_ok=True)
-
-# Metadata file
-METADATA_FILE = METADATA_DIR / "videos.json"
-
-# Initialize metadata file if it doesn't exist
-if not METADATA_FILE.exists():
-    METADATA_FILE.write_text("[]")
-
-
-# Upload configuration
 MAX_FILE_SIZE = 500 * 1024 * 1024  # 500 MB
 CHUNK_SIZE = 1024 * 1024  # 1 MB
 
 FFPROBE_TIMEOUT = 20
 FFMPEG_TIMEOUT = 300
-
-MAX_FILE_SIZE = 500 * 1024 * 1024  # 500 MB
-CHUNK_SIZE = 1024 * 1024  # 1 MB
 
 ALLOWED_MIME_TYPES = {
     ".mp4": {"video/mp4"},
@@ -99,33 +82,14 @@ MEDIA_CONTENT_TYPES = {
     ".mov": "video/quicktime",
     ".webm": "video/webm",
 }
-# Allowed extensions and MIME types
-ALLOWED_EXTENSIONS = {".mp4": "mp4", ".mov": "mov", ".webm": "webm"}
-
-
-def load_metadata():
-    """Load video metadata from JSON file"""
-    try:
-        content = METADATA_FILE.read_text()
-        return json.loads(content) if content else []
-    except (json.JSONDecodeError, FileNotFoundError):
-        return []
-
-
-def save_metadata(metadata):
-    """Save video metadata to JSON file"""
-    METADATA_FILE.write_text(json.dumps(metadata, indent=2))
 
 
 def validate_video(file_path: Path, original_filename: str, mime_type: str):
-
-    # STEP 1: Extension validation
     extension = Path(original_filename).suffix.lower()
 
     if extension not in ALLOWED_FORMATS:
         raise HTTPException(415, "Unsupported file extension")
 
-    # STEP 2: MIME validation
     mime_type = (mime_type or "").split(";")[0].strip().lower()
 
     allowed_mimes = ALLOWED_MIME_TYPES[extension]
@@ -138,7 +102,6 @@ def validate_video(file_path: Path, original_filename: str, mime_type: str):
         raise HTTPException(415, "Unsupported MIME type")
 
     try:
-        # STEP 3: FFprobe validation
         probe = subprocess.run(
             [
                 "ffprobe",
@@ -152,7 +115,7 @@ def validate_video(file_path: Path, original_filename: str, mime_type: str):
             ],
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=FFPROBE_TIMEOUT,
             check=False,
         )
 
@@ -161,14 +124,12 @@ def validate_video(file_path: Path, original_filename: str, mime_type: str):
 
         data = json.loads(probe.stdout)
 
-        # STEP 4: Validate actual container format
         format_name = data.get("format", {}).get("format_name", "")
         detected_formats = set(format_name.split(","))
 
         if not detected_formats.intersection(ALLOWED_FORMATS[extension]):
             raise HTTPException(415, "Invalid video container")
 
-        # STEP 5: Check for actual video stream
         video_streams = [
             stream
             for stream in data.get("streams", [])
@@ -179,7 +140,6 @@ def validate_video(file_path: Path, original_filename: str, mime_type: str):
         if not video_streams:
             raise HTTPException(422, "No video stream found")
 
-        # STEP 6: FFmpeg decoding validation
         result = subprocess.run(
             [
                 "ffmpeg",
@@ -198,11 +158,15 @@ def validate_video(file_path: Path, original_filename: str, mime_type: str):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=300,
+            timeout=FFMPEG_TIMEOUT,
         )
 
         if result.returncode != 0:
-            print("FFmpeg error:", result.stderr[-1000:])
+            logger.error(
+                "FFmpeg decoding failed (exit=%s): %s",
+                result.returncode,
+                result.stderr[-1000:],
+            )
             raise HTTPException(422, "Video decoding failed")
 
         return True
@@ -260,7 +224,6 @@ async def upload_video(file: UploadFile = File(...)):
     staging_path = STAGING_DIR / f"{temp_id}.part"
 
     try:
-        # STEP 1: stream the upload, enforce the size limit, and hash in one pass.
         total_size = 0
         hasher = hashlib.sha256()
 
@@ -275,13 +238,11 @@ async def upload_video(file: UploadFile = File(...)):
         if total_size == 0:
             raise HTTPException(400, "Empty file")
 
-        # STEP 2: video validation.
         await asyncio.to_thread(
             validate_video, staging_path, original_filename, uploaded_content_type
         )
         content_type = MEDIA_CONTENT_TYPES[extension]
 
-        # STEP 3: confirm the development owner is seeded.
         with get_session_factory()() as session:
             if session.get(User, DEV_USER_ID) is None:
                 raise HTTPException(
@@ -290,16 +251,14 @@ async def upload_video(file: UploadFile = File(...)):
                     "before uploading.",
                 )
 
-        # STEP 4: generate the media identity and its safe relative key.
         sha256_hex = hasher.hexdigest()
         media_id = uuid4()
         key = media_storage_key(DEV_USER_ID, media_id, extension)
 
-        # STEP 5: persist the bytes outside the repository.
         get_storage().save(staging_path, key)
 
-        # STEP 6: insert metadata and commit. The unique (owner_id, sha256)
-        # constraint is the final authority on duplicates.
+        # The unique (owner_id, sha256) constraint is the final authority on
+        # duplicates.
         try:
             with get_session_factory()() as session:
                 session.add(
@@ -362,7 +321,7 @@ def _parse_media_id(video_id: str) -> UUID | None:
     """Parse a 32-hex media id, returning None when it is malformed."""
     try:
         return UUID(hex=video_id)
-    except (ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError):
         return None
 
 

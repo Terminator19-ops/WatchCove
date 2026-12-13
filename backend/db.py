@@ -31,6 +31,7 @@ def get_session_factory() -> sessionmaker[Session]:
     """Return the application session factory."""
     return sessionmaker(bind=get_engine(), expire_on_commit=False)
 
+
 class DatabaseUnavailable(RuntimeError):
     """Raised when the application cannot reach PostgreSQL."""
 

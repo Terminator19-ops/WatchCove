@@ -99,7 +99,7 @@ def test_lists_only_the_development_users_videos(media_env) -> None:
 
     other_owner_id = uuid.uuid4()
     with media_env.factory() as session:
-        session.add(User(id=other_owner_id, username="someone-else"))
+        session.add(User(id=other_owner_id, username="someone-else", email="owner@example.invalid"))
         session.commit()
     _insert_media(media_env.factory, owner_id=other_owner_id)
 
