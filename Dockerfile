@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend ./backend
 COPY migrations ./migrations
 COPY alembic.ini ./
+RUN test -f backend/playback.py && test -f migrations/versions/0006_viewing_window_index.py && grep -q 'app.include_router(playback_router)' backend/main.py
 COPY docker/start.sh /start.sh
 RUN chmod +x /start.sh
 CMD ["/start.sh"]

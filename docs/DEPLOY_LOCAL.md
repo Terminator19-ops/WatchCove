@@ -42,7 +42,7 @@ The first migration command is for a fresh isolated database. Back up existing d
 
 For a local HTTPS test, use a hostname that resolves to the Docker host and a trusted certificate. Caddy can issue certificates for eligible public names. Keep `AUTH_PUBLIC_URL` equal to the browser origin. Inspect application and Caddy logs without exposing verification links, cookies or secrets.
 
-For the local smoke override, generate a short test MP4, then run `venv/Scripts/python.exe docker/smoke.py path/to/sample.mp4`. After `docker compose -f compose.yaml -f docker/compose.smoke.yaml --env-file .local-smoke/compose.env restart`, run `venv/Scripts/python.exe docker/check_restart.py`. These scripts use only disposable test accounts and the public HTTPS routes. Run them against a fresh isolated Compose database.
+For the local smoke override, generate a short test MP4, then run `venv/Scripts/python.exe docker/smoke.py path/to/sample.mp4`. After `docker compose -f compose.yaml -f docker/compose.smoke.yaml --env-file .local-smoke/compose.env restart`, run `venv/Scripts/python.exe docker/check_restart.py` and `venv/Scripts/python.exe docker/check_seek.py`. The seek check uses FFmpeg to decode a frame at one second through the authenticated HTTPS media endpoint. These scripts use only disposable test accounts and the public HTTPS routes. Run them against a fresh isolated Compose database.
 
 ## Smoke test
 
