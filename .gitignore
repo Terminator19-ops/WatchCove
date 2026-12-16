@@ -151,6 +151,8 @@ activemq-data/
 
 # Environments
 .env
+.env.production
+.local-smoke/
 .envrc
 .venv
 env/

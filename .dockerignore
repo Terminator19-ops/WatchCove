@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+.local-smoke
+.aws
+.codex
+!.env.production.example
+venv
+frontend/node_modules
+frontend/dist
+.pytest*
+backend/uploads
+backend/staging
+__pycache__
+*.pyc

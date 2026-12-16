@@ -121,6 +121,10 @@ def register(
     body: RegistrationInput, background: BackgroundTasks,
     provider: EmailProvider = Depends(email_provider),
 ) -> AcceptedResponse:
+    allowed = {normalize_email(email.strip()) for email in
+               get_settings().registration_allowed_emails.split(",") if email.strip()}
+    if allowed and body.email not in allowed:
+        return AcceptedResponse()
     with get_session_factory()() as db, db.begin():
         message = AuthFlows(db, get_settings().auth_public_url).register(
             body.email, body.username, body.password.get_secret_value(),

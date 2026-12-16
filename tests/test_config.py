@@ -17,6 +17,8 @@ def make_settings(**overrides) -> Settings:
         "media_storage_root": MEDIA_ROOT,
     }
     values.update(overrides)
+    if values.get("environment") == "production" and "registration_allowed_emails" not in overrides:
+        values["registration_allowed_emails"] = "tester@example.org"
     return Settings(_env_file=None, **values)
 
 
@@ -35,6 +37,13 @@ def test_accepts_explicit_psycopg_url() -> None:
     )
 
     assert settings.database_url == "postgresql+psycopg://u:p@localhost:5432/db"
+
+
+def test_production_requires_registration_allowlist() -> None:
+    with pytest.raises(ValidationError, match="REGISTRATION_ALLOWED_EMAILS"):
+        make_settings(environment="production", registration_allowed_emails="")
+    with pytest.raises(ValidationError, match="REGISTRATION_ALLOWED_EMAILS"):
+        make_settings(environment="production", registration_allowed_emails=", ,")
 
 
 def test_rejects_non_postgresql_url() -> None:

@@ -82,6 +82,20 @@ def test_registration_creates_unverified_free_account_and_hashed_token(flow_env)
     assert not response.cookies
 
 
+def test_staging_registration_allowlist(flow_env, monkeypatch):
+    settings = make_settings(environment="production", auth_public_url="https://test.example.org",
+                             registration_allowed_emails=" member@example.org ",
+                             auth_throttle_key="test-only-throttle-key-material-32-bytes")
+    monkeypatch.setattr(auth_routes, "get_settings", lambda: settings)
+    rejected = register(flow_env, email="outsider@example.org", username="outsider")
+    accepted = register(flow_env)
+    assert rejected.status_code == accepted.status_code == 202
+    assert rejected.json() == accepted.json()
+    assert len(flow_env.messages) == 1
+    with flow_env.factory() as db:
+        assert db.scalar(select(func.count()).select_from(User)) == 1
+
+
 @pytest.mark.parametrize("overrides", [{"username": "other"}, {"email": "other@example.org"}, {}])
 def test_duplicate_registration_has_generic_response(flow_env, overrides):
     first = register(flow_env)

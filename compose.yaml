@@ -1,0 +1,46 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: watchcove
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: watchcove
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U watchcove -d watchcove"]
+      interval: 5s
+      retries: 12
+  app:
+    build: .
+    env_file: .env.production
+    environment:
+      MEDIA_STORAGE_ROOT: /media
+      ENVIRONMENT: production
+    volumes:
+      - type: bind
+        source: ${MEDIA_STORAGE_HOST_PATH:?Set MEDIA_STORAGE_HOST_PATH}
+        target: /media
+        bind:
+          create_host_path: false
+    depends_on:
+      db:
+        condition: service_healthy
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?Set SITE_ADDRESS}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

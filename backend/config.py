@@ -44,6 +44,15 @@ class Settings(BaseSettings):
     smtp_security: Literal["starttls", "ssl"] = "starttls"
     smtp_username: str | None = Field(default=None, repr=False)
     smtp_password: SecretStr | None = Field(default=None, repr=False)
+    registration_allowed_emails: str = ""
+
+    @model_validator(mode="after")
+    def validate_registration_allowlist(self) -> "Settings":
+        if self.environment == "production" and not any(
+            email.strip() for email in self.registration_allowed_emails.split(",")
+        ):
+            raise ValueError("REGISTRATION_ALLOWED_EMAILS is required in production")
+        return self
 
     @field_validator("auth_public_url")
     @classmethod

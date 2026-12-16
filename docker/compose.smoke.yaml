@@ -1,0 +1,7 @@
+services:
+  app:
+    environment:
+      ENVIRONMENT: development
+      EMAIL_PROVIDER: development
+      AUTH_COOKIE_SECURE: "true"
+      AUTH_PUBLIC_URL: https://localhost
