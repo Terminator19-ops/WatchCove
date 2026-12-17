@@ -70,7 +70,7 @@ def sample_video(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
-def staging_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+def staging_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_media_auth) -> SimpleNamespace:
     """Isolated staging directory; no database required."""
     staging_dir = tmp_path / "staging"
     staging_dir.mkdir()
@@ -80,7 +80,7 @@ def staging_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamesp
 
 @pytest.fixture
 def upload_env(
-    tmp_path: Path, schema_engine, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, schema_engine, monkeypatch: pytest.MonkeyPatch, legacy_media_auth
 ) -> SimpleNamespace:
     """Isolated storage root, staging dir, and DB session for upload tests."""
     # Mirror test_storage.py: the Python file sandbox only permits writes inside
@@ -99,7 +99,10 @@ def upload_env(
 
     factory = sessionmaker(bind=schema_engine, expire_on_commit=False)
     with factory() as session:
-        seed_dev_user(session)
+        user = seed_dev_user(session)
+        from datetime import UTC, datetime
+        user.email_verified_at = datetime.now(UTC)
+        session.commit()
 
     monkeypatch.setattr(main, "get_storage", lambda: storage)
     monkeypatch.setattr(main, "STAGING_DIR", staging_dir)
@@ -210,8 +213,15 @@ def test_db_insert_failure_cleans_up_stored_file(
     data = sample_video.read_bytes()
 
     class FailingSession:
+        def __init__(self):
+            self.calls = 0
+
+        def scalar(self, stmt):
+            self.calls += 1
+            return SimpleNamespace(status="active", email_verified_at=True, plan_name="free") if self.calls == 1 else 0
+
         def get(self, model, pk):  # noqa: ANN001
-            return object()
+            return None if model is Media else SimpleNamespace(quota_bytes=10**12)
 
         def add(self, obj):  # noqa: ANN001
             pass
@@ -247,8 +257,15 @@ def test_non_duplicate_integrity_error_returns_500(
     data = sample_video.read_bytes()
 
     class FailingSession:
+        def __init__(self):
+            self.calls = 0
+
+        def scalar(self, stmt):
+            self.calls += 1
+            return SimpleNamespace(status="active", email_verified_at=True, plan_name="free") if self.calls == 1 else 0
+
         def get(self, model, pk):  # noqa: ANN001
-            return object()
+            return None if model is Media else SimpleNamespace(quota_bytes=10**12)
 
         def add(self, obj):  # noqa: ANN001
             pass

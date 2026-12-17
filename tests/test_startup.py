@@ -44,4 +44,4 @@ def test_startup_succeeds_when_preflight_passes(
     monkeypatch.setattr(main, "get_session_factory", lambda: _FakeSession)
 
     with TestClient(main.app) as client:
-        assert client.get("/videos").status_code == 200
+        assert client.get("/videos").status_code == 401

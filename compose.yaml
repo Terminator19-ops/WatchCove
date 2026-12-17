@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:18
+    restart: unless-stopped
     environment:
       POSTGRES_USER: watchcove
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
@@ -13,6 +14,7 @@ services:
       retries: 12
   app:
     build: .
+    restart: unless-stopped
     env_file: .env.production
     environment:
       MEDIA_STORAGE_ROOT: /media
@@ -30,6 +32,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.web
+    restart: unless-stopped
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:?Set SITE_ADDRESS}
     ports:

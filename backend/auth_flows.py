@@ -131,6 +131,7 @@ class AuthFlows:
         user.password_hash = hash_password(password)
         now = self.clock()
         self._consume_tokens(user, "password_reset", now)
+        self._consume_tokens(user, "email_change", now)
         SessionService(self.db, clock=self.clock).revoke_all(user.id)
         self.db.add(SecurityEvent(user_id=user.id, kind="password_reset", created_at=now))
         return True

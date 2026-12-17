@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import shutil
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -172,6 +173,34 @@ class LocalStorage:
             return False
         path.unlink()
         return True
+
+    def quarantine(self, key: str) -> str:
+        """Atomically hide an object for a database-coordinated deletion."""
+        source = self._resolve(key)
+        if not source.is_file():
+            raise StorageObjectNotFound(f"storage object not found: {key}")
+        tombstone = f"{key}.deleting"
+        if self._resolve(tombstone).exists():
+            raise FileExistsError("Media deletion already requires reconciliation")
+        source.rename(self._resolve(tombstone))
+        return tombstone
+
+    def restore(self, tombstone: str, key: str) -> None:
+        """Restore an object when its database deletion did not commit."""
+        self._resolve(tombstone).rename(self._resolve(key))
+
+    def purge(self, tombstone: str) -> None:
+        """Remove a quarantined object after database deletion commits."""
+        self._resolve(tombstone).unlink(missing_ok=True)
+
+    def pending_deletions(self):
+        """Yield durable deletion journals, including pre-V1.7 random names."""
+        for path in self._root.glob("videos/users/*/media/*.deleting"):
+            tombstone = path.relative_to(self._root).as_posix()
+            self._resolve(tombstone)  # enforce the same containment boundary
+            key = tombstone.removesuffix(".deleting")
+            key = re.sub(r"\.[0-9a-f]{32}$", "", key)
+            yield key, tombstone
 
     def exists(self, key: str) -> bool:
         """Return whether ``key`` names a readable regular file."""

@@ -1,9 +1,26 @@
 import logging
+import subprocess
+import sys
 
 import pytest
 
 from backend.auth_email import AuthEmail, DevelopmentEmailProvider, deliver_email, get_email_provider
 from tests.test_config import make_settings
+
+
+def test_development_link_reaches_uvicorn_terminal():
+    result = subprocess.run([sys.executable, "-c", """
+import logging.config
+from uvicorn.config import LOGGING_CONFIG
+logging.config.dictConfig(LOGGING_CONFIG)
+from backend.auth_email import AuthEmail, get_email_provider
+from tests.test_config import make_settings
+get_email_provider(make_settings(environment='development')).send(
+    AuthEmail('email_verification', 'test@example.org', 'http://localhost/verify-email#token=test-only'))
+"""], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0
+    assert "[DEVELOPMENT EMAIL]" in result.stderr
+    assert "#token=test-only" in result.stderr
 
 
 @pytest.fixture

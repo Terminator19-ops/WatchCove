@@ -65,3 +65,23 @@ _Avoid_: filename (when referring to the editable name)
 **Storage quota**:
 The maximum number of bytes a **User** may occupy with retained **Media** under their **Plan**.
 _Avoid_: upload limit (when referring to total retained storage)
+
+**Viewing allowance**:
+The time an **Account** may spend watching **Media** across solo playback and **Rooms** in a rolling seven-day window. Pauses and buffering do not count.
+
+## Watch parties
+
+**Room**:
+A shared viewing space where participants follow one playback timeline for the selected **Media**.
+
+**Playback drift**:
+The difference between a participant's playback position and the expected position on the **Room** timeline.
+
+**Host**:
+The one **User** who selects **Media** and controls shared playback in a **Room**.
+
+**Viewer**:
+A participant who follows the **Host** in a **Room**. Watching there grants no ownership or access to the owner's **Media library**.
+
+**Room block**:
+A restriction that prevents a **User** from requesting entry again for the lifetime of a particular **Room**.

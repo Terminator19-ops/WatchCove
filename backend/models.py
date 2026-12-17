@@ -10,6 +10,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     String,
     UniqueConstraint,
     func,
@@ -25,6 +26,7 @@ class Plan(Base):
     __tablename__ = "plans"
     __table_args__ = (
         CheckConstraint("max_sessions > 0 AND idle_seconds > 0 AND absolute_seconds >= idle_seconds AND quota_bytes >= 0", name="ck_plan_limits"),
+        CheckConstraint("viewing_seconds >= 0", name="ck_plan_viewing"),
     )
 
     name: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -32,6 +34,7 @@ class Plan(Base):
     idle_seconds: Mapped[int]
     absolute_seconds: Mapped[int]
     quota_bytes: Mapped[int] = mapped_column(BigInteger)
+    viewing_seconds: Mapped[int] = mapped_column(server_default="600")
 
 
 class User(Base):
@@ -44,6 +47,7 @@ class User(Base):
         CheckConstraint("email = lower(btrim(email)) AND username = lower(btrim(username)) AND email <> '' AND username <> ''", name="ck_users_identity"),
         CheckConstraint("status IN ('active','inactive','pending_deletion')", name="ck_users_status"),
         CheckConstraint("password_hash LIKE '$argon2id$%'", name="ck_users_password_hash"),
+        CheckConstraint("viewing_seconds_override >= 0", name="ck_user_viewing"),
     )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
@@ -60,6 +64,7 @@ class User(Base):
     last_session_ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deletion_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deletion_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    viewing_seconds_override: Mapped[int | None]
 
     @validates("email", "username")
     def normalize_identity(self, key: str, value: str) -> str:
@@ -94,6 +99,7 @@ class Media(Base):
         index=True,
     )
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    title: Mapped[str | None] = mapped_column(String(255))
     content_type: Mapped[str] = mapped_column(String(100), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -130,8 +136,8 @@ class AccountSession(Base):
 class AccountToken(Base):
     __tablename__ = "account_tokens"
     __table_args__ = (
-        CheckConstraint("purpose IN ('email_verification','password_reset')", name="ck_account_tokens_1"),
-        CheckConstraint("expires_at = created_at + CASE purpose WHEN 'email_verification' THEN interval '24 hours' ELSE interval '15 minutes' END", name="ck_token_lifetime"),
+        CheckConstraint("purpose IN ('email_verification','password_reset','email_change')", name="ck_account_tokens_1"),
+        CheckConstraint("expires_at = created_at + CASE purpose WHEN 'password_reset' THEN interval '15 minutes' ELSE interval '24 hours' END", name="ck_token_lifetime"),
         CheckConstraint("octet_length(token_hash) = 32", name="ck_account_tokens_2"),
     )
 
@@ -141,6 +147,7 @@ class AccountToken(Base):
     token_hash: Mapped[bytes] = mapped_column(unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    target_email: Mapped[str | None] = mapped_column(String(320))
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -166,3 +173,25 @@ class AuthThrottle(Base):
     failed_attempts: Mapped[int] = mapped_column(server_default="0")
     last_failure_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PlaybackLease(Base):
+    __tablename__ = "playback_leases"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[UUID] = mapped_column(default=uuid4, unique=True)
+    media_id: Mapped[UUID] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"))
+    last_report_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    playing: Mapped[bool] = mapped_column(default=False)
+
+
+class ViewingInterval(Base):
+    __tablename__ = "viewing_intervals"
+    __table_args__ = (
+        CheckConstraint("ended_at >= started_at", name="ck_viewing_interval"),
+        Index("ix_viewing_user_end", "user_id", "ended_at"),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

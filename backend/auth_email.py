@@ -17,7 +17,7 @@ development_logger = logging.getLogger("watchcove.development_email")
 
 @dataclass(frozen=True)
 class AuthEmail:
-    purpose: Literal["email_verification", "password_reset"]
+    purpose: Literal["email_verification", "password_reset", "email_change"]
     recipient: str = field(repr=False)
     link: str = field(repr=False)
 
@@ -51,7 +51,7 @@ class SmtpEmailProvider:
         email["From"] = settings.email_from
         email["To"] = message.recipient
         email["Subject"] = (
-            "Verify your WatchCove email" if message.purpose == "email_verification"
+            "Verify your WatchCove email" if message.purpose in {"email_verification", "email_change"}
             else "Reset your WatchCove password"
         )
         email.set_content(f"{email['Subject']}\n\n{message.link}\n\nIf you did not request this, you can ignore this email.")

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import UTC, datetime
 from collections.abc import Iterator
 from types import SimpleNamespace
 from uuid import uuid4
@@ -19,6 +20,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
 from backend import main
+from backend.auth_http import get_authenticated_session
+from backend.seed import DEV_USER_ID
 from backend import models  # noqa: F401  (registers the tables on Base)
 from backend.config import get_settings
 from alembic import command
@@ -110,7 +113,19 @@ def schema_engine(db_engine: Engine, test_schema: str) -> Iterator[Engine]:
 
 
 @pytest.fixture
-def media_env(tmp_path, schema_engine: Engine, monkeypatch: pytest.MonkeyPatch):
+def legacy_media_auth(monkeypatch):
+    """Keep V0 media mechanics tests focused; V1.5 tests use real sessions."""
+    main.app.dependency_overrides[get_authenticated_session] = lambda: SimpleNamespace(
+        user=SimpleNamespace(id=DEV_USER_ID)
+    )
+    monkeypatch.setattr(main, "_require_current_media_session", lambda *args: None)
+    monkeypatch.setattr(main, "validate_stream", lambda *args: None)
+    yield
+    main.app.dependency_overrides.pop(get_authenticated_session, None)
+
+
+@pytest.fixture
+def media_env(tmp_path, schema_engine: Engine, monkeypatch: pytest.MonkeyPatch, legacy_media_auth):
     """Isolated storage root and DB session for listing/streaming tests.
 
     Mirrors the upload fixture: the storage root must sit outside the source
@@ -128,7 +143,9 @@ def media_env(tmp_path, schema_engine: Engine, monkeypatch: pytest.MonkeyPatch):
 
     factory = sessionmaker(bind=schema_engine, expire_on_commit=False)
     with factory() as session:
-        seed_dev_user(session)
+        user = seed_dev_user(session)
+        user.email_verified_at = datetime.now(UTC)
+        session.commit()
 
     monkeypatch.setattr(main, "get_storage", lambda: storage)
     monkeypatch.setattr(main, "get_session_factory", lambda: factory)

@@ -25,7 +25,7 @@ def test_canonical_account_identity(schema_engine, field):
 def test_plan_policy(schema_engine):
     with Session(schema_engine) as session:
         free = session.get(Plan, "free")
-        assert (free.max_sessions, free.idle_seconds, free.absolute_seconds) == (1, 300, 600)
+        assert (free.max_sessions, free.idle_seconds, free.absolute_seconds) == (1, 604800, 2592000)
         assert free.quota_bytes > 0
         assert session.get(Plan, "pro").max_sessions > 1
 

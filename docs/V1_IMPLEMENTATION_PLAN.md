@@ -4,6 +4,8 @@ This plan covers user accounts, authentication, and private media libraries. It 
 
 ## Agreed V1 behavior
 
+2026-12-14 frontend follow-up: the accepted grilling decisions in ADR-0003 supersede the earlier five-/ten-minute session defaults below. Login now has seven-day idle and 30-day absolute defaults; 600 seconds is a separate rolling seven-day viewing allowance. The browser account/private-library integration is implemented with plain white pages and `/api` same-origin requests. See `docs/FRONTEND_ACCOUNTS.md` for setup, policy administration, tests, and playback enforcement limits.
+
 - Registration requires a canonical email and globally unique username.
 - Email verification is required before normal login.
 - Passwords use Argon2id.
@@ -51,11 +53,19 @@ Implement current-user/profile endpoints, username changes, session listing, ind
 
 Replace the V0 development-user assumption with the authenticated user from the session. Scope list, stream, upload, rename, and delete operations by owner. Add title support, newest-first ordering, quota usage, quota preflight, atomic upload enforcement, and immediate media deletion.
 
+Implemented in V1.5: `POST /upload` requires the session cookie and `X-CSRF-Token`, stores the owner UUID in the key and metadata, and enforces the plan byte limit while holding the account row lock. `GET /videos` returns the owner's rows newest first with both `title` and immutable `original_filename`. `GET /videos/quota` reports `used_bytes`, `quota_bytes`, and `remaining_bytes` as an advisory snapshot. `GET /videos/{video_id}/stream` checks ownership before storage access and retains Range support. `PATCH /videos/{video_id}` changes only the title; `DELETE /videos/{video_id}` removes the row and file. Mutating routes require CSRF, and unknown or foreign media IDs return the same 404. The title migration backfills existing rows from their original filenames. Deletion quarantines the file until database commit and restores it if the transaction fails; a failed post-commit purge is logged and reported for repair.
+
 ### V1.6 — Lifecycle cleanup and verification
 
 Add retryable scheduled cleanup for expired pending-deletion accounts and expired unverified registrations. Verify that failed cleanup preserves retry state and that pending-deletion media continues counting toward quota.
 
+Implemented in V1.6: `GET /videos/quota/preflight?size_bytes=N` requires an authenticated session and returns `fits`, `used_bytes`, `quota_bytes`, `remaining_bytes`, and a generic rejection reason. It is advisory. The upload transaction reserves capacity by locking the owner's `users` row after validation and staging. While that lock is held, it reads persisted media usage, saves the object, inserts metadata, and commits. The row lock is the reservation: there is no separate counter or durable reservation row. PostgreSQL releases it on commit, rollback, connection loss, or process failure, so no abandoned quota reservation needs a sweeper. Storage errors roll back the transaction; database insertion errors remove the newly stored object. An abrupt process failure after storage publication but before commit can leave an unreferenced file and requires storage repair; it does not consume quota because usage is derived from committed media rows.
+
+Run `python -m backend.cleanup_accounts` explicitly or from a scheduler. It does not run on login or startup. For expired pending-deletion accounts, it locks the account, removes physical media, then deletes the account and cascaded metadata. If a file removal fails, it leaves the account and metadata for retry. A successful file removal followed by database failure leaves a missing file that the next run treats as already removed. It also releases identifiers for expired unverified registrations that have no media or sessions. The command returns a nonzero exit status when physical cleanup fails.
+
 ## Acceptance scenarios
+
+V1.7 review update (2026-12-14): see `docs/V1_7_REVIEW.md` for findings and verification. Deletion journals now use reconstructible filenames, and explicit cleanup restores interrupted deletions whose metadata still exists or purges journals whose metadata is absent. Compensation checks committed database state before removing uploaded bytes or restoring deleted bytes; an unknown outcome retains bytes for reconciliation. Login replaces a valid presented predecessor session, and uploads revalidate session revocation and expiry after media validation before publication.
 
 1. User A registers, verifies email, logs in, and sees an empty private library.
 2. User A uploads, renames, streams, and deletes owned media.
@@ -257,3 +267,58 @@ the test process.
 The missing local `AUTH_THROTTLE_KEY` was generated in the ignored `.env` and its
 successful configuration was verified without displaying the value. V1.3 changes
 remain uncommitted.
+
+### V1.4 account management
+
+Account management is available under /account. All authenticated mutations
+require the session cookie and X-CSRF-Token. The transaction revalidates the
+session while holding the account lock. Profile and session responses explicitly
+select public fields.
+
+| Endpoint | Behavior |
+| --- | --- |
+| GET /account | ID, username, email verification, plan, status, session policy and quota limit in bytes |
+| PATCH /account/username | Normalized username, 204 or generic 409 for uniqueness conflicts |
+| POST /account/email | email and current_password, generic 202, sends verification to proposed address |
+| POST /account/email/verify | token, 204 or generic 400, requires fresh login after completion |
+| POST /account/password | current_password and password, 204, revokes every session |
+| GET /account/sessions | Own session IDs, current flag, device label, activity/expiry/revocation timestamps |
+| DELETE /account/sessions/{id} | Own session only, 204 or generic 404 |
+| POST /account/sessions/logout-all | Revokes all sessions and clears cookie |
+| POST /account/deletion | current_password and confirm=true, sets 30-day pending deletion and clears cookie |
+| POST /account/recovery | Verified email and password before deadline, restores active and issues a fresh session |
+
+Email changes retain the old login address until a 24-hour, hashed single-use
+token is consumed. Pending target addresses are checked against database uniqueness
+again at completion. A conflict returns the same invalid-token response. The
+change revokes all sessions and outstanding credential tokens. Password changes,
+password resets, deletion and recovery invalidate outstanding email-change tokens.
+New links use the /change-email client path with token in the URL fragment.
+The existing provider abstraction delivers the message.
+
+Deletion preserves the account, username and all media. Quota summaries expose
+the existing policy limit only. Recovery clears both deletion timestamps and
+revokes old sessions again before issuing new credentials. Recovery uses the
+existing account/IP throttle and generic failures, including expired deadlines.
+No automatic inactivity classification or physical deletion worker is introduced.
+
+Revision 0003_email_change adds nullable target_email to account_tokens and
+extends purpose/lifetime constraints. Apply explicitly with alembic upgrade head.
+
+V1.4 verification completed with these commands.
+
+~~~powershell
+.\venv\Scripts\python.exe -m pytest -q tests/test_account_management.py --tb=line
+.\venv\Scripts\python.exe -m pytest -q --basetemp=.pytest_cache/v1-4 --tb=line
+$env:WATCHCOVE_REQUIRE_DB="1"
+.\venv\Scripts\python.exe -m pytest -q --basetemp=.pytest_cache/v1-4-db --tb=line
+.\venv\Scripts\python.exe -m alembic upgrade head
+.\venv\Scripts\python.exe -m alembic check
+.\venv\Scripts\python.exe -m pip check
+~~~
+
+The focused account suite passed 9 tests. The first full run passed 227 tests.
+The final database-required full run included the two subsequently added tests
+and passed all 229 tests. The existing Starlette/httpx deprecation warning remains.
+Migration 0003_email_change applied locally, Alembic reported no schema drift,
+and dependency checks passed. Work stops at V1.4 with changes uncommitted.

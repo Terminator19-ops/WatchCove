@@ -152,6 +152,7 @@ activemq-data/
 # Environments
 .env
 .env.production
+watchcove-staging-ssh.pem
 .local-smoke/
 .envrc
 .venv
@@ -255,3 +256,4 @@ backend/pip-build-tracker-wzdbdy_5
 backend/pip-ephem-wheel-cache-giaejlnh
 backend/pip-install-sxwzm82x
 backend/pip-unpack-725cvj4m
+.pytest*

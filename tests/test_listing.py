@@ -65,14 +65,15 @@ def test_lists_single_video_with_frontend_contract(media_env) -> None:
 
     item = body[0]
     # Only the fields the frontend consumes; no internal database columns.
-    assert set(item) == {"video_id", "original_filename", "file_size", "uploaded_at"}
+    assert set(item) == {"video_id", "original_filename", "title", "file_size", "uploaded_at"}
+    assert item["title"] == "clip.mp4"
     assert item["video_id"] == media.id.hex
     assert item["original_filename"] == "clip.mp4"
     assert item["file_size"] == 123
     assert isinstance(item["uploaded_at"], str) and item["uploaded_at"]
 
 
-def test_lists_multiple_videos_in_creation_order(media_env) -> None:
+def test_lists_multiple_videos_newest_first(media_env) -> None:
     base = datetime(2026, 1, 1, tzinfo=timezone.utc)
     first = _insert_media(media_env.factory, original_filename="a.mp4", created_at=base)
     second = _insert_media(
@@ -88,9 +89,9 @@ def test_lists_multiple_videos_in_creation_order(media_env) -> None:
 
     body = media_env.client.get("/videos").json()
     assert [v["video_id"] for v in body] == [
-        first.id.hex,
-        second.id.hex,
         third.id.hex,
+        second.id.hex,
+        first.id.hex,
     ]
 
 

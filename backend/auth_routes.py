@@ -12,12 +12,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from backend.auth_email import EmailProvider, deliver_email, get_email_provider
 from backend.auth_flows import AuthFlows
 from backend.auth_http import clear_session_cookie, get_authenticated_session, get_current_user, set_session_cookie
-from backend.auth_sessions import AuthenticatedSession, SessionService
+from backend.auth_sessions import AuthenticatedSession, SessionService, parse_session_cookie
 from backend.auth_throttle import authenticate_password
 from backend.config import get_settings
 from backend.db import get_session_factory
 from backend.identity import normalize_email, normalize_username
-from backend.models import SecurityEvent, User
+from backend.models import AccountSession, SecurityEvent, User
 
 
 class AuthRoute(APIRoute):
@@ -167,7 +167,18 @@ def login(body: LoginInput, request: Request, response: Response) -> LoginRespon
             user = authenticate_password(db, body.email, body.password.get_secret_value(), client_ip, settings)
         except RuntimeError:
             raise HTTPException(503, "Authentication is unavailable") from None
-        issued = SessionService(db).issue(user.id) if user is not None else None
+        sessions = SessionService(db)
+        if user is not None:
+            cookie = request.cookies.get(settings.auth_cookie_name)
+            parsed = parse_session_cookie(cookie)
+            previous = db.get(AccountSession, parsed[0]) if parsed else None
+            # Only resolve the account already locked by credential checking;
+            # taking a second account lock would introduce a lock-order race.
+            if previous is not None and previous.user_id == user.id:
+                authenticated = sessions.resolve(cookie)
+                if authenticated is not None:
+                    sessions.revoke(user.id, authenticated.session.id)
+        issued = sessions.issue(user.id) if user is not None else None
         account = AccountResponse.from_user(user) if issued is not None else None
     # Failed attempts must commit before an HTTP error is raised.
     if issued is None:

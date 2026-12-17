@@ -104,3 +104,20 @@ when known. A blocked retry adds no further event.
 
 The password implementation follows the library's documented high-level API.
 [Argon2-cffi password hashing documentation](https://argon2-cffi.readthedocs.io/en/stable/howto.html)
+
+## V1.4 account lifecycle decisions
+
+Authenticated account mutations revalidate the cookie and CSRF in their own
+transaction while holding the account row lock. This closes the gap between an
+authentication dependency and credential changes or revocation by another request.
+
+Email changes use account_tokens with purpose email_change and a proposed email.
+The login address remains authoritative until verification. PostgreSQL uniqueness
+arbitrates simultaneous claims at completion. Proposed addresses carry a 24-hour
+token lifetime and are never returned in profile responses. Password confirmation
+is required to initiate the change.
+
+Account deletion keeps the identity and media for 30 days. Recovery requires
+verified-email credentials inside that deadline and uses the existing throttle.
+Every credential transition invalidates outstanding tokens and sessions before
+a fresh login or recovery session.

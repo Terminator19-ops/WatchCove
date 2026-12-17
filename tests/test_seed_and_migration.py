@@ -91,6 +91,7 @@ def test_alembic_upgrade_creates_expected_schema(
             "id",
             "owner_id",
             "original_filename",
+            "title",
             "content_type",
             "size_bytes",
             "storage_key",

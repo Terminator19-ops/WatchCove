@@ -15,6 +15,9 @@ NOW = datetime(2026, 12, 13, tzinfo=UTC)
 @pytest.fixture
 def account(schema_engine):
     with Session(schema_engine) as db:
+        # Deliberately short configurable policy exercises expiry boundaries.
+        policy = db.get(Plan, "free")
+        policy.idle_seconds, policy.absolute_seconds = 300, 600
         user = User(id=uuid4(), username="member", email="member@example.org", email_verified_at=NOW)
         db.add(user)
         db.commit()
